@@ -2470,6 +2470,51 @@ class Test(unittest.TestCase):
         self.assertEqual(state.status, 1)
         self.assertAlmostEqual(state.A, 0.99)
 
+    def test_HumidAir_from_relative_humidity(self):
+        # G8-10, Table 13: saturated air at 300 K and 0.1 MPa.
+        saturated = HumidAir.from_relative_humidity(300, 0.1, 1.0)
+        self.assertAlmostEqual(saturated.A, 0.977605798, places=9)
+        self.assertAlmostEqual(saturated.rho, 1.14614216, places=7)
+        self.assertAlmostEqual(saturated.RH, 1.0, places=10)
+        self.assertAlmostEqual(saturated.Pv, saturated.P*saturated.xw)
+
+        # The second independent G8-10 point checks equilibrium over ice and
+        # the gas density root at very low pressure (not just the residual).
+        ice = HumidAir.from_relative_humidity(200, 1e-6, 1.0)
+        self.assertAlmostEqual(ice.A, 0.892247719, places=9)
+        self.assertAlmostEqual(ice.rho, 1.63479657e-5, places=12)
+        direct = HumidAir(T=200, P=1e-6, A=ice.A)
+        self.assertAlmostEqual(direct.rho, ice.rho, places=12)
+        self.assertAlmostEqual(direct.RH, ice.RH, places=9)
+
+        # #58: vapor partial pressure equals the saturated partial pressure
+        # only at RH = 1. Test the liquid and ice branches at other humidities.
+        for T in (250, 298):
+            sat = HumidAir.from_relative_humidity(T, 0.101325, 1.0)
+            for RH in (0.0, 0.5, 0.999):
+                state = HumidAir.from_relative_humidity(T, 0.101325, RH)
+                self.assertEqual(state.status, 1)
+                self.assertAlmostEqual(state.RH, RH, places=10)
+                self.assertAlmostEqual(state.Pv, RH*sat.Pv, places=12)
+                direct = HumidAir(T=T, P=0.101325, A=state.A)
+                self.assertAlmostEqual(state.rho, direct.rho, places=10)
+                self.assertAlmostEqual(state.h, direct.h, places=9)
+
+        # Updating a returned state must not reuse the previous saturation.
+        saturated(T=298)
+        self.assertAlmostEqual(saturated.RH, HumidAir(T=298, P=0.1,
+                               A=saturated.A).RH, places=10)
+
+    def test_HumidAir_invalid_relative_humidity(self):
+        for rh in (-0.01, 1.01, float("nan")):
+            with self.assertRaises(ValueError):
+                HumidAir.from_relative_humidity(300, 0.1, rh)
+        for T, P in ((400, 0.1), (300, -0.1), (300, 0), (300, 6),
+                     (300, float("nan")), (190, 0.1), (350, 0.001),
+                     (250, 1e-7)):
+            with self.assertRaises(ValueError):
+                HumidAir.from_relative_humidity(T, P, 0.5)
+
     def test_HumidAir(self):
         """Tables 13-15 from page 19"""
         # Table 13

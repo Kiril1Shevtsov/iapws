@@ -29,7 +29,7 @@ import warnings
 from scipy.optimize import fsolve
 
 from ._iapws import M as MW
-from ._iapws import _Ice
+from ._iapws import _Ice, _Sublimation_Pressure
 from ._utils import deriv_G
 from .iapws95 import MEoS, IAPWS95, mainClassDoc
 
@@ -552,8 +552,9 @@ class HumidAir(object):
     * It needs two incoming properties of T, P, rho.
     * v as a alternate input parameter to rho
     * For composition need one of A, xa, W, xw, HR.
-    * RH is a calculated property, not an input parameter. Unsupported input
-      keywords raise TypeError, including when updating an existing instance.
+    * For temperature, pressure and relative humidity use
+      :meth:`from_relative_humidity`. RH is not a keyword of the ordinary
+      constructor or update method; unsupported keywords raise TypeError.
 
     The calculated instance has the following properties:
 
@@ -578,7 +579,8 @@ class HumidAir(object):
         * W: Mass fraction of water in humid air, [kg/kg]
         * xa: Mole fraction of dry air, [-]
         * xw: Mole fraction of water, [-]
-        * Pv: Partial pressure of water, [MPa]
+        * Pv: Partial pressure of water, [MPa]. This is the saturation
+          partial pressure only for saturated air (RH = 1).
         * xa_sat: Mole fraction of dry air at saturation state, [-]
         * mu: Relative chemical potential, [kJ/kg]
         * muw: Chemical potential of water, [kJ/kg]
@@ -635,8 +637,43 @@ class HumidAir(object):
         self.kwargs = HumidAir.kwargs.copy()
         self.__call__(**kwargs)
 
+    @classmethod
+    def from_relative_humidity(cls, T, P, RH):
+        """Construct humid air at T [K], total P [MPa] and relative humidity.
+
+        RH is a fraction from 0 (dry air) to 1 (saturated air), not a
+        percentage. G8-10, Table 12, defines it as the ratio of vapor mole
+        fractions at the same T and P, not the ratio of mass fractions.
+        The reference condensate is ice at or below 273.16 K and liquid
+        water above. A saturated air mixture must exist at the given T, P.
+        The implemented saturation solver supports 193 <= T <= 373.16 K;
+        this entry point is restricted to the guideline's P <= 5 MPa.
+
+        >>> round(float(HumidAir.from_relative_humidity(300, 0.1, 1.0).A), 9)
+        0.977605798
+        """
+        if not 0 <= RH <= 1:
+            raise ValueError("Relative humidity must be a fraction in [0, 1]")
+        if not 193 <= T <= 373.16 or not 0 < P <= 5:
+            raise ValueError("Expected 193 <= T <= 373.16 K and 0 < P <= 5 MPa")
+
+        state = cls()
+        A_sat = state._eq(T, P, require_condensate=True)
+        if A_sat is None or not 0 < A_sat < 1:
+            raise ValueError("A saturated humid-air composition could not be determined")
+        xw_sat = (1-A_sat)*Ma / ((1-A_sat)*Ma + A_sat*MW)
+        xw = RH*xw_sat
+        A = (1-xw)*Ma / ((1-xw)*Ma + xw*MW)
+        state._set_state({"T": T, "P": P, "A": A}, A_sat)
+        if not abs(state.P-P) <= 1e-8*P:
+            raise ValueError("The humid-air state did not converge at the requested pressure")
+        return state
+
     def __call__(self, **kwargs):
         """Make instance callable to can add input parameter one to one"""
+        self._set_state(kwargs)
+
+    def _set_state(self, kwargs, A_sat=None):
         unknown = set(kwargs).difference(HumidAir.kwargs)
         if unknown:
             raise TypeError("Unsupported HumidAir input parameter(s): %s" %
@@ -659,7 +696,10 @@ class HumidAir(object):
 
         if self.calculable:
             self.status = 1
-            self.calculo()
+            if A_sat is None:
+                self.calculo()
+            else:
+                self.calculo(A_sat)
             self.msg = ""
 
     @property
@@ -682,8 +722,8 @@ class HumidAir(object):
 
         return bool(self._mode) and bool(self._composition)
 
-    def calculo(self):
-        """Calculate procedure"""
+    def calculo(self, A_sat=None):
+        """Calculate properties, reusing saturation if supplied by the constructor."""
         T = self.kwargs["T"]
         rho = self.kwargs["rho"]
         P = self.kwargs["P"]
@@ -700,7 +740,17 @@ class HumidAir(object):
             def f(rho):
                 fav = self._fav(T, rho, A)
                 return rho**2*fav["fird"]/1000-P
-            rho = fsolve(f, 1)[0]
+            # Start on the gas branch, also at small P: at the 200 K
+            # G8-10 check point a seed of 1 kg/m3 finds another EOS root.
+            M = 1/(A/Ma + (1-A)/MW)
+            rho0 = 1000*P*M/(R*T)
+            if A_sat is None:
+                rho = fsolve(f, rho0)[0]
+            else:
+                result = fsolve(f, rho0, full_output=True)
+                rho = result[0][0]
+                if result[2] != 1 or not rho > 0:
+                    raise ValueError("The humid-air density did not converge")
         elif self._mode == "Prho":
             def f(T):
                 fav = self._fav(T, rho, A)
@@ -740,7 +790,8 @@ class HumidAir(object):
         self.Pv = (1-self.xa)*self.P
 
         # Saturation related properties
-        A_sat = self._eq(self.T, self.P)
+        if A_sat is None:
+            A_sat = self._eq(self.T, self.P)
         if A_sat:
             self.xa_sat = A_sat*MW/Ma/(1-A_sat*(1-MW/Ma))
             self.RH = (1-self.xa)/(1-self.xa_sat)
@@ -759,7 +810,7 @@ class HumidAir(object):
         """
         return deriv_G(self, z, x, y, self)
 
-    def _eq(self, T, P):
+    def _eq(self, T, P, require_condensate=False):
         """Procedure for calculate the composition in saturation state
 
         Parameters
@@ -774,13 +825,22 @@ class HumidAir(object):
         Asat : float
             Saturation mass fraction of dry air in humid air [kg/kg]
         """
-        # ao initial value of air mass fraction for iteration
+        # Pure condensed-phase state for equality of chemical potentials.
+        ps = None
         if T <= 273.16:
+            if 193 <= T:
+                ps = _Sublimation_Pressure(T)
+            if require_condensate and P <= ps:
+                raise ValueError("No saturated humid-air mixture at this T and P")
             ice = _Ice(T, P)
             gw = ice["g"]
             ao = 0.99999
         elif T <= 373.16:
             water = IAPWS95(T=T, P=P)
+            if water.x == 0:
+                ps = IAPWS95._Vapor_Pressure(T)
+            if require_condensate and ps is None:
+                raise ValueError("No saturated humid-air mixture at this T and P")
             gw = water.g
             ao = 0.99
         else:
@@ -794,12 +854,22 @@ class HumidAir(object):
             muw = fa["fir"]+rho*fa["fird"]-a*fa["fira"]
             return gw-muw, rho**2*fa["fird"]/1000-P
 
-        air = Air(T=T, P=P)
-        rinput = fsolve(f, [air.rho, ao], full_output=True)
+        if ps is not None and 0 < ps < P <= 5:
+            # A pure-phase vapor pressure supplies an initial guess only.
+            # The converged result uses the nonideal mixture Helmholtz EOS.
+            xw = ps/P
+            molar_mass = (1-xw)*Ma+xw*MW
+            ao = (1-xw)*Ma/molar_mass
+            rho0 = 1000*P*molar_mass/(R*T)
+        else:
+            rho0 = Air(T=T, P=P).rho
+        rinput = fsolve(f, [rho0, ao], full_output=True)
         Asat = rinput[0][1]
         if rinput[2] == 1 and 0 <= Asat <= 1:
             return Asat
 
+        if require_condensate:
+            raise ValueError("The saturated humid-air equilibrium did not converge")
         warnings.warn("Convergence failed")
         print(rinput)
 
