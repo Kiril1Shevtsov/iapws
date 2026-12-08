@@ -33,6 +33,7 @@ Miscelaneous IAPWS standards. This module include:
 from __future__ import division
 
 from cmath import log as log_c
+from math import expm1, log1p
 from numpy import log, exp, tan, sin, pi, log10
 try:
     from numpy import acos, atan
@@ -1440,10 +1441,9 @@ def _D2O_Melting_Pressure(T, ice="Ih"):
     ----------
     T : float
         Temperature, [K]
-    ice: string
-        Type of ice: Ih, III, V, VI, VII.
-        Below 276.969 is a mandatory input, the ice Ih is the default value.
-        Above 276.969, the ice type is unnecesary.
+    ice : str, optional
+        Type of ice: Ih (default), III, V, or VI. Above 276.969 K the
+        VI branch is selected regardless of this argument.
 
     Returns
     -------
@@ -1454,38 +1454,47 @@ def _D2O_Melting_Pressure(T, ice="Ih"):
     -----
     Raise :class:`NotImplementedError` if input isn't in limit:
 
-        * 254.415 ≤ T ≤ 315
+        * Ih: 254.415 ≤ T ≤ 276.969 K
+        * III: 254.415 ≤ T ≤ 258.661 K
+        * V: 258.661 ≤ T ≤ 275.748 K
+        * VI: 275.748 ≤ T ≤ 315 K
+
+    Both curves at a shared endpoint are available. Adjacent fits may
+    give slightly different pressures at a shared temperature.
 
     Examples
     --------
-    >>> _D2O__Melting_Pressure(260)
-    8.947352740189152e-06
-    >>> _D2O__Melting_Pressure(254, "III")
-    268.6846466336108
+    >>> round(_D2O_Melting_Pressure(270), 7)
+    83.7888413
+    >>> round(_D2O_Melting_Pressure(255, "III"), 6)
+    236.470168
 
     References
     ----------
-    IAPWS, Revised Release on the Pressure along the Melting and Sublimation
-    Curves of Ordinary Water Substance, http://iapws.org/relguide/MeltSub.html.
+    IAPWS R16-17(2018), Revised Release on the IAPWS Formulation 2017 for
+    the Thermodynamic Properties of Heavy Water, section 6, Eqs. (9)-(12).
+    https://iapws.org/public/documents/y7Fk4/Heavy-2018.pdf
     """
     if ice == "Ih" and 254.415 <= T <= 276.969:
         # Ice Ih, Eq 9
-        Tita = T/276.969
+        # Near the triple point, evaluate 1 - theta**t without subtracting
+        # two numbers close to one or rounding theta to unity.
+        ln_theta = log1p((T-276.969)/276.969)
         ai = [-0.30153e5, 0.692503e6]
         ti = [5.5, 8.2]
         suma = 1
         for a, t in zip(ai, ti):
-            suma += a*(1-Tita**t)
+            suma -= a*expm1(t*ln_theta)
         P = suma*0.00066159
-    elif ice == "III" and 254.415 < T <= 258.661:
+    elif ice == "III" and 254.415 <= T <= 258.661:
         # Ice III, Eq 10
         Tita = T/254.415
         P = 222.41*(1-0.802871*(1-Tita**33))
-    elif ice == "V" and 258.661 < T <= 275.748:
+    elif ice == "V" and 258.661 <= T <= 275.748:
         # Ice V, Eq 11
         Tita = T/258.661
         P = 352.19*(1-1.280388*(1-Tita**7.6))
-    elif (ice == "VI" and 275.748 < T <= 276.969) or 276.969 < T <= 315:
+    elif (ice == "VI" and 275.748 <= T <= 276.969) or 276.969 < T <= 315:
         # Ice VI
         Tita = T/275.748
         P = 634.53*(1-1.276026*(1-Tita**4))

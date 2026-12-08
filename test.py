@@ -6,6 +6,8 @@ from math import log
 import sys
 import unittest
 
+from numpy import nextafter
+
 from iapws.iapws97 import (IAPWS97, IAPWS97_Tx, IAPWS97_Px, IAPWS97_Ph,
                            IAPWS97_Ps, IAPWS97_PT)
 from iapws.iapws97 import (_Region1, _Region2, _Region2_meta, _Region3,
@@ -1426,6 +1428,28 @@ class Test(unittest.TestCase):
 
         P = _D2O_Melting_Pressure(300, "VI")
         self.assertEqual(round(P, 6), 959.203594)
+
+    def test_D2O_melting_shared_endpoints(self):
+        # The reducing temperature/pressure pairs of Eqs. (10)-(12).
+        for T, ice, P in [(254.415, "III", 222.41), (258.661, "V", 352.19),
+                          (275.748, "VI", 634.53)]:
+            self.assertEqual(_D2O_Melting_Pressure(T, ice), P)
+            self.assertRaises(NotImplementedError, _D2O_Melting_Pressure,
+                              nextafter(T, 0), ice)
+        # Preserve automatic VI selection above the Ih range.
+        self.assertEqual(_D2O_Melting_Pressure(300),
+                         _D2O_Melting_Pressure(300, "VI"))
+
+    def test_D2O_melting_triple_point_increment(self):
+        # Linearize Eq. (9) across the first predecessor of the finite
+        # triple-point temperature; higher terms are negligible here.
+        T0 = 276.969
+        T = nextafter(T0, 0)
+        P0 = 0.00066159
+        first_order = P0*(692503*8.2 - 30153*5.5)*(T0-T)/T0
+        self.assertEqual(_D2O_Melting_Pressure(T0), P0)
+        increment = _D2O_Melting_Pressure(T) - P0
+        self.assertAlmostEqual(increment/first_order, 1.0, places=6)
 
     def test_D2O_Viscosity(self):
         # Table 3, pag 8
