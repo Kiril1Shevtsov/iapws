@@ -857,6 +857,44 @@ class Test(unittest.TestCase):
         self.assertEqual(round(_TSat_P(1), 6), 453.035632)
         self.assertEqual(round(_TSat_P(10), 6), 584.149488)
 
+    def test_IF97_saturation_domain_endpoints(self):
+        """Both directions should accept the IF97 saturation endpoints."""
+        for temperature, pressure in ((273.15, 0.000611212677444),
+                                      (623.15, 16.5291642526),
+                                      (647.096, 22.064)):
+            self.assertEqual(_PSat_T(temperature), pressure)
+            self.assertEqual(_TSat_P(pressure), temperature)
+            for quality in (0.0, 0.5, 1.0):
+                by_temperature = IAPWS97(T=temperature, x=quality)
+                by_pressure = IAPWS97(P=pressure, x=quality)
+                self.assertEqual(by_temperature.P, pressure)
+                self.assertEqual(by_pressure.T, temperature)
+                self.assertAlmostEqual(by_temperature.h, by_pressure.h, 10)
+                self.assertAlmostEqual(by_temperature.rho, by_pressure.rho, 10)
+        self.assertRaises(NotImplementedError, _PSat_T, 273.1499)
+        self.assertRaises(NotImplementedError, _PSat_T, 647.0961)
+        self.assertRaises(NotImplementedError, _TSat_P, 0.00061121267)
+        self.assertRaises(NotImplementedError, _TSat_P, 22.0640001)
+
+    def test_IF97_near_critical_saturation_domain(self):
+        """Just below the critical endpoint the output must remain subcritical."""
+        temperature = 647.096 - 1e-10
+        pressure = _PSat_T(temperature)
+        self.assertLess(pressure, 22.064)
+        self.assertAlmostEqual(_TSat_P(pressure), temperature, places=8)
+        mix = IAPWS97(T=temperature, x=0.5)
+        self.assertLess(mix.P, 22.064)
+        self.assertTrue(mix.Liquid.rho > mix.Vapor.rho)
+
+        # At the critical point there is only one phase density and no
+        # latent heat, even though the quality argument is accepted.
+        for state in (IAPWS97(P=22.064, x=0.5),
+                      IAPWS97(T=647.096, x=0.5)):
+            self.assertEqual(state.rho, 322.0)
+            self.assertEqual(state.Liquid.rho, state.Vapor.rho)
+            self.assertEqual(state.Hvap, 0.0)
+            self.assertEqual(state.Svap, 0.0)
+
     def test_IAPWS97_5(self):
         """Table 42, pag 40"""
         fluid = _Region5(1500, 0.5)

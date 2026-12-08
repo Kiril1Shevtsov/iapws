@@ -295,6 +295,12 @@ def _PSat_T(T):
     # Check input parameters
     if T < 273.15 or T > Tc:
         raise NotImplementedError("Incoming out of bound")
+    if T == 273.15:
+        return Pmin
+    if T == 623.15:
+        return Ps_623
+    if T == Tc:
+        return Pc
 
     n = (0, 0.11670521452767E+04, -0.72421316703206E+06, -0.17073846940092E+02,
          0.12020824702470E+05, -0.32325550322333E+07, 0.14915108613530E+02,
@@ -304,7 +310,12 @@ def _PSat_T(T):
     A = tita ** 2 + n[1] * tita + n[2]
     B = n[3] * tita ** 2 + n[4] * tita + n[5]
     C = n[6] * tita ** 2 + n[7] * tita + n[8]
-    return (2 * C / (-B + (B ** 2 - 4 * A * C) ** 0.5)) ** 4
+    pressure = (2 * C / (-B + (B ** 2 - 4 * A * C) ** 0.5)) ** 4
+    # The rounded correlation coefficients slightly overshoot Pc right
+    # below Tc. Preserve a subcritical pressure the inverse will accept.
+    if pressure >= Pc:
+        return np.nextafter(Pc, Pmin)
+    return pressure
 
 
 def _TSat_P(P):
@@ -338,8 +349,14 @@ def _TSat_P(P):
     584.149488
     """
     # Check input parameters
-    if P < 611.212677 / 1e6 or P > 22.064:
+    if P < Pmin or P > Pc:
         raise NotImplementedError("Incoming out of bound")
+    if P == Pmin:
+        return 273.15
+    if P == Ps_623:
+        return 623.15
+    if P == Pc:
+        return Tc
 
     n = (0, 0.11670521452767E+04, -0.72421316703206E+06, -0.17073846940092E+02,
          0.12020824702470E+05, -0.32325550322333E+07, 0.14915108613530E+02,
@@ -350,7 +367,9 @@ def _TSat_P(P):
     F = n[1] * beta ** 2 + n[4] * beta + n[7]
     G = n[2] * beta ** 2 + n[5] * beta + n[8]
     D = 2 * G / (-F - (F ** 2 - 4 * E * G) ** 0.5)
-    return (n[10] + D - ((n[10] + D) ** 2 - 4 * (n[9] + n[10] * D)) ** 0.5) / 2
+    temperature = (n[10] + D
+                   - ((n[10] + D) ** 2 - 4 * (n[9] + n[10] * D)) ** 0.5) / 2
+    return max(temperature, 273.15)
 
 
 def _PSat_h(h):
@@ -3799,11 +3818,11 @@ class IAPWS97(_fase):
         elif self._thermo == "Px":
             P, x = args
             T = _TSat_P(P)
-            if Pt <= P < Pc and 0 < x < 1:
+            if Pmin <= P < Pc and 0 < x < 1:
                 propiedades = _Region4(P, x)
-            elif Pt <= P <= Ps_623 and x == 0:
+            elif Pmin <= P <= Ps_623 and x == 0:
                 propiedades = _Region1(T, P)
-            elif Pt <= P <= Ps_623 and x == 1:
+            elif Pmin <= P <= Ps_623 and x == 1:
                 propiedades = _Region2(T, P)
             elif Ps_623 < P < Pc and x in (0, 1):
                 def funcion(rho):
@@ -3814,6 +3833,7 @@ class IAPWS97(_fase):
                 propiedades = _Region3(rho, T)
             elif P == Pc and 0 <= x <= 1:
                 propiedades = _Region3(rhoc, Tc)
+                propiedades["P"] = Pc
             else:
                 raise NotImplementedError("Incoming out of bound")
             self.sigma = _Tension(T)
@@ -3833,6 +3853,7 @@ class IAPWS97(_fase):
                 propiedades = _Region3(rho, T)
             elif T == Tc and 0 <= x <= 1:
                 propiedades = _Region3(rhoc, Tc)
+                propiedades["P"] = Pc
             else:
                 raise NotImplementedError("Incoming out of bound")
             self.sigma = _Tension(T)
@@ -3878,8 +3899,10 @@ class IAPWS97(_fase):
             self.fill(self, propiedades)
             self.fill(self.Vapor, propiedades)
         else:
-            # two phases
-            if 623.15 < self.T <= Tc:
+            # two phases (coincident at the critical point)
+            if self.T == Tc and self.P == Pc:
+                liquido = vapor = propiedades
+            elif 623.15 < self.T < Tc:
                 rhol = 1. / _Backward3_sat_v_P(self.P, self.T, 0)
                 liquido = _Region3(rhol, self.T)
                 rhov = 1. / _Backward3_sat_v_P(self.P, self.T, 1)
