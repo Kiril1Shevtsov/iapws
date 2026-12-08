@@ -1291,6 +1291,59 @@ class Test(unittest.TestCase):
         self.assertRaises(NotImplementedError, IAPWS95, **{"T": 700, "x": 0})
         self.assertRaises(NotImplementedError, IAPWS95, **{"P": 25, "x": 1})
 
+    def test_helmholtz_tu_rejects_wrong_side_of_saturation(self):
+        """A wrongly selected homogeneous fluid is replaced by coexistence."""
+        cases = ((IAPWS95, 625, 1e-5), (IAPWS95, 640, 0.99999),
+                 (D2O, 450, 1e-5), (D2O, 450, 0.99999),
+                 (D2O, 625, 1e-5), (D2O, 625, 0.99999))
+        for fluid, T, x in cases:
+            with self.subTest(fluid=fluid.__name__, T=T, x=x):
+                liquid = fluid(T=T, x=0)
+                vapor = fluid(T=T, x=1)
+                u = (1-x)*liquid.u+x*vapor.u
+                v = (1-x)*liquid.v+x*vapor.v
+                state = fluid(T=T, u=u)
+                self.assertEqual(state.status, 1)
+                self.assertEqual(state.phase, "Two phases")
+                self.assertAlmostEqual(state.x, x, delta=1e-10)
+                self.assertAlmostEqual(state.P, liquid.P, delta=1e-10)
+                self.assertAlmostEqual(state.u, u, delta=1e-8)
+                self.assertAlmostEqual(state.v, v, delta=1e-8*v)
+
+    def test_iapws95_tu_saturated_endpoints(self):
+        """The T,u inverse does not create an out-of-range quality at endpoints."""
+        for T, x in ((IAPWS95.Tt, 0), (500, 0), (500, 1), (625, 1)):
+            with self.subTest(T=T, x=x):
+                expected = IAPWS95(T=T, x=x)
+                state = IAPWS95(T=T, u=expected.u)
+                self.assertEqual(state.status, 1)
+                self.assertEqual(state.phase, expected.phase)
+                self.assertEqual(state.x, x)
+                self.assertAlmostEqual(state.P, expected.P, delta=1e-10)
+                self.assertAlmostEqual(state.rho, expected.rho, delta=1e-8)
+
+    def test_d2o_tu_preserves_stable_legacy_liquid(self):
+        """An ambiguous T,u pair retains the stable liquid picked upstream."""
+        p_triple = D2O(T=D2O.Tt, x=0).P
+        for T, P in ((D2O.Tt, 1.05*p_triple), (278, 0.7248462467)):
+            with self.subTest(T=T, P=P):
+                liquid = D2O(T=T, x=0)
+                vapor = D2O(T=T, x=1)
+                expected = D2O(T=T, P=P)
+                # This same T,u also admits a mixture, but the legacy root
+                # is a valid compressed liquid with positive compressibility.
+                self.assertGreater(P, liquid.P)
+                self.assertGreater(expected.u, liquid.u)
+                self.assertLess(expected.u, vapor.u)
+                self.assertGreater(expected.kappa, 0)
+                state = D2O(T=T, u=expected.u)
+                self.assertEqual(state.status, 1)
+                self.assertEqual(state.phase, "Liquid")
+                self.assertEqual(state.x, 0)
+                self.assertAlmostEqual(state.P, expected.P, delta=1e-8)
+                self.assertAlmostEqual(state.rho, expected.rho, delta=1e-7)
+                self.assertAlmostEqual(state.u, expected.u, delta=1e-9)
+
     def test_D2O(self):
         """Tables 6-8, page 12-13."""
         # Table 6, pag 12"""

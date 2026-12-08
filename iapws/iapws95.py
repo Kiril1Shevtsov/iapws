@@ -27,7 +27,7 @@ import os
 import platform
 import warnings
 
-from numpy import exp, log, ndarray
+from numpy import exp, isfinite, log, ndarray
 from numpy.polynomial import chebyshev
 from scipy.optimize import fsolve
 
@@ -614,6 +614,7 @@ class MEoS(_fase):
         T_c = self._constants.get("Tref", self.Tc)
 
         propiedades = None
+        on_saturation = False
 
         if self._mode not in ("Tx", "Px"):
             # Method with iteration necessary to get x
@@ -790,7 +791,48 @@ class MEoS(_fase):
 
                     uv = hoG-PoG/rhov
                     ul = hoL-PoL/rhol
-                    if ul <= u <= uv:
+                    in_ancillary_interval = ul <= u <= uv
+                    in_saturation_interval = False
+                    if self.Tt <= T:
+                        rl_sat, rv_sat, ps_sat = self._saturation(T)
+                        l_sat = self._Helmholtz(rl_sat, T)
+                        v_sat = self._Helmholtz(rv_sat, T)
+                        p_sat = ps_sat/1000
+                        ul_sat = l_sat["h"]-1000*p_sat*(1/rl_sat)
+                        uv_sat = v_sat["h"]-1000*p_sat*(1/rv_sat)
+                        in_saturation_interval = (
+                            ul_sat < uv_sat and ul_sat <= u <= uv_sat)
+
+                    if in_saturation_interval:
+                        if not in_ancillary_interval:
+                            # T,u may describe both a mixture and a homogeneous
+                            # state. Retain a physically admissible legacy root.
+                            rhoo = rhov if u > uv else rhol
+                            rho = fsolve(f, rhoo, full_output=True)[0][0]
+                            is_vapor = 0 < rho <= rv_sat
+                            if isfinite(rho) and (is_vapor or rho >= rl_sat):
+                                candidate = self._Helmholtz(rho, T)
+                                p = candidate["P"]
+                                candidate_u = candidate["h"]-p/rho
+                                stable_side = (0 < p <= ps_sat if is_vapor
+                                               else p >= ps_sat)
+                                matches_u = abs(candidate_u-u) <= 1e-8+1e-10*abs(u)
+                                if (stable_side and matches_u
+                                        and candidate["betap"] > 0
+                                        and candidate["cv"] > 0):
+                                    x = int(is_vapor)
+                                    propiedades = candidate
+
+                        if propiedades is None:
+                            x = (u-ul_sat)/(uv_sat-ul_sat)
+                            P = p_sat
+                            on_saturation = True
+                            liquido, vapor = l_sat, v_sat
+                            if x == 0:
+                                propiedades = liquido
+                            elif x == 1:
+                                propiedades = vapor
+                    elif in_ancillary_interval:
                         rhol, rhov, Ps = self._saturation(T)
                         vapor = self._Helmholtz(rhov, T)
                         liquido = self._Helmholtz(rhol, T)
@@ -1443,9 +1485,10 @@ class MEoS(_fase):
                             x = (1/rho-1/rhol)/(1/rhov-1/rhol)
                             P = Ps/1000
 
-            rho = float(rho)
             T = float(T)
-            propiedades = self._Helmholtz(rho, T)
+            if not on_saturation and propiedades is None:
+                rho = float(rho)
+                propiedades = self._Helmholtz(rho, T)
 
             if T > self.Tc:
                 x = 1
@@ -1514,7 +1557,7 @@ class MEoS(_fase):
         self.P = P
         self.Pr = self.P/self.Pc
         self.x = x
-        if self._mode in ["Tx", "Px"] or 0 < x < 1:
+        if self._mode in ["Tx", "Px"] or on_saturation or 0 < x < 1:
             region = 4
         else:
             region = 0
