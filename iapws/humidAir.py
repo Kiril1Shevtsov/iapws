@@ -551,7 +551,8 @@ class HumidAir(object):
     -----
     * It needs two incoming properties of T, P, rho.
     * v as a alternate input parameter to rho
-    * For composition need one of A, xa, W, xw, HR.
+    * For composition need one of A, xa, W, xw, HR. A composition given
+      in a later call replaces the previously supplied composition.
     * RH is a calculated property, not an input parameter. Unsupported input
       keywords raise TypeError, including when updating an existing instance.
 
@@ -654,6 +655,12 @@ class HumidAir(object):
         if kwargs.get("HR", None) is not None:
             kwargs["A"] = 1/(1+kwargs["HR"])
             del kwargs["HR"]
+
+        # A later composition input replaces the one stored in the other basis.
+        if kwargs.get("A") is not None:
+            kwargs["xa"] = None
+        elif kwargs.get("xa") is not None:
+            kwargs["A"] = None
 
         self.kwargs.update(kwargs)
 

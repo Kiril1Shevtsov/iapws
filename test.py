@@ -2512,6 +2512,32 @@ class Test(unittest.TestCase):
         self.assertEqual(state.status, 1)
         self.assertAlmostEqual(state.A, 0.99)
 
+    def test_HumidAir_updates_composition_basis(self):
+        """A later composition input replaces the basis already stored."""
+        T, P = 298.0, 0.101325
+        for initial in ({"A": 0.99142}, {"W": 0.00858},
+                        {"HR": 0.00858/0.99142}):
+            for update in ({"xa": 0.994}, {"xw": 0.006}):
+                with self.subTest(initial=initial, update=update):
+                    state = HumidAir(T=T, P=P, **initial)
+                    state(**update)
+                    self.assertEqual(state.status, 1)
+                    self.assertAlmostEqual(state.xw, 0.006, places=13)
+                    self.assertAlmostEqual(state.Pv, P*0.006, places=13)
+                    self.assertAlmostEqual(
+                        state.RH, HumidAir(T=T, P=P, xw=0.006).RH, places=12)
+
+                    # A state-only update must retain the new composition.
+                    state(T=302.0)
+                    self.assertAlmostEqual(state.xw, 0.006, places=13)
+
+                    # Switching back to mass-based input must also work.
+                    state(HR=0.011)
+                    self.assertAlmostEqual(state.HR, 0.011, places=13)
+                    self.assertAlmostEqual(
+                        state.Pv, HumidAir(T=302.0, P=P, HR=0.011).Pv,
+                        places=13)
+
     def test_HumidAir(self):
         """Tables 13-15 from page 19"""
         # Table 13
